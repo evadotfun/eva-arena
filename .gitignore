@@ -1,0 +1,12 @@
+CLAUDE.md
+AGENTS.md
+openspec/
+.vscode/
+.cursor/
+.claude/
+node_modules/
+dist/
+build/
+.env
+.env.sample
+accounts/

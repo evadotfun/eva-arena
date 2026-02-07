@@ -1,0 +1,10 @@
+# codegen.yml
+# Note: NEOX support has been removed. This configuration is kept for reference.
+schema: "https://api.studio.thegraph.com/query/99502/eva-test/v0.0.2"
+documents: "src/graph/query/*.ts" # Location for your GraphQL queries/mutations (adjust according to your project)
+generates:
+  src/neox-graph/generated/graphql.ts: # Output file for the generated types
+    plugins:
+      - "typescript"
+      - "typescript-operations"
+      - "typescript-resolvers"

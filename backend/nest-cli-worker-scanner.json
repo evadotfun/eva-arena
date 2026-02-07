@@ -1,0 +1,10 @@
+{
+  "webpack": true,
+  "$schema": "https://json.schemastore.org/nest-cli",
+  "collection": "@nestjs/schematics",
+  "sourceRoot": "src",
+  "entryFile": "worker/events-scanner/events-scanner",
+  "compilerOptions": {
+    "deleteOutDir": true
+  }
+}

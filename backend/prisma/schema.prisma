@@ -1,0 +1,547 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id             String    @id @default(uuid()) @db.VarChar(36)
+  publicKey      String    @map("public_key") @db.VarChar(255)
+  lastAccessedAt DateTime? @map("last_accessed_at")
+
+  // Turnkey wallet fields (created on first login)
+  turnkeyAddress  String? @map("turnkey_address") @db.VarChar(255)
+  turnkeyWalletId String? @map("turnkey_wallet_id") @db.VarChar(255)
+
+  // Airdrop status (是否已收到注册空投)
+  hasReceivedAirdrop Boolean @default(false) @map("has_received_airdrop")
+
+  // Wallet transaction stats (充提统计)
+  walletTotalDeposited String @default("0") @map("wallet_total_deposited") @db.VarChar(100) // 总充值 (USDC atomic units)
+  walletTotalWithdrawn String @default("0") @map("wallet_total_withdrawn") @db.VarChar(100) // 总提现 (USDC atomic units)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  tokens             Token[]
+  agents             Agent[]
+  walletTransactions UserWalletTransaction[]
+
+  @@map("user")
+}
+
+/// 主钱包（HD）+ 下一个账户索引，用于 createWalletAccounts 派生子地址，突破单组织 100 钱包限制
+/// 参考: https://docs.turnkey.com/api-reference/activities/create-wallet-accounts
+model TurnkeyMasterWallet {
+  id               Int      @id @default(1)
+  walletId         String   @unique @map("wallet_id") @db.VarChar(255)
+  nextAccountIndex Int      @default(0) @map("next_account_index")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@map("turnkey_master_wallet")
+}
+
+enum ChainType {
+  SOLANA
+}
+
+enum CurrencyType {
+  USDC
+}
+
+model Token {
+  tokenId     String   @id @default(uuid()) @map("token_id") @db.VarChar(36) // Unique identifier (UUID)
+  ticker      String   @map("ticker") @db.VarChar(50) // Ticker symbol of the token
+  name        String   @map("token_name") @db.VarChar(255) // Name of the token
+  description String?  @map("description") @db.Text // Description of the token
+  mintedAt    DateTime @default(now()) @map("minted_at") // Timestamp when the token was minted
+  imageUrl    String   @map("image_url") @db.Text // URL of the image or video
+  metadataUrl String?  @map("metadata_url") @db.Text // IPFS URL for token metadata
+  twitterUrl  String?  @map("twitter_url") @db.Text // Twitter handle or URL
+  telegramUrl String?  @map("telegram_url") @db.Text // Telegram link or URL
+  websiteUrl  String?  @map("website_url") @db.Text // Website URL
+
+  // fields for blockchain interaction
+  contractAddress       String               @unique @map("contract_address") @db.VarChar(255) // Blockchain contract address or token address
+  totalSupply           String?              @map("total_supply") @db.VarChar(100) // Total supply of the token
+  volume                Decimal?             @map("volume") // Volume in USD (scaled value)
+  volumeScale           Int?                 @map("volume_scale") // Volume scale
+  price                 Decimal?             @map("price") // Price in USD (scaled value)
+  priceScale            Int?                 @map("price_scale") // Price scale
+  createdAt             DateTime             @default(now()) @map("created_at")
+  updatedAt             DateTime             @updatedAt @map("updated_at")
+  user                  User?                @relation(fields: [userId], references: [id])
+  userId                String?              @db.VarChar(36)
+  tokenDexInformation   TokenDexInformation? @relation(fields: [tokenDexInformationId], references: [id])
+  tokenDexInformationId String?              @db.VarChar(36)
+
+  @@map("token")
+}
+
+model TokenDexInformation {
+  id                 String       @id @default(uuid()) @db.VarChar(36)
+  tokenId            String       @unique @map("token_id") @db.VarChar(36)
+  poolId             String       @map("pool_id") @db.VarChar(255)
+  configId           String       @map("config_id") @db.VarChar(255)
+  authority          String       @map("authority") @db.VarChar(255)
+  lpMint             String       @map("lp_mint") @db.VarChar(255)
+  vaultA             String       @map("vault_a") @db.VarChar(255)
+  vaultB             String       @map("vault_b") @db.VarChar(255)
+  observationId      String       @map("observation_id") @db.VarChar(255)
+  mintA              String       @map("mint_a") @db.VarChar(255)
+  mintB              String       @map("mint_b") @db.VarChar(255)
+  programId          String       @map("program_id") @db.VarChar(255)
+  poolFeeAccount     String       @map("pool_fee_account") @db.VarChar(255)
+  feeConfigId        String       @map("fee_config_id") @db.VarChar(255)
+  currencyType       CurrencyType @default(USDC) @map("currency_type") // Currency type used for this pool
+  baseCurrencyAmount String       @map("base_currency_amount") @db.VarChar(100) // Amount of base currency used for pool
+  poolType           String       @default("SINGLE") @map("pool_type") @db.VarChar(50) // Type of pool (SINGLE vs DUAL)
+  createdAt          DateTime     @default(now()) @map("created_at")
+  updatedAt          DateTime     @updatedAt @map("updated_at")
+  tokens             Token[]
+
+  @@map("token_dex_infomation")
+}
+
+enum SolanaTradingType {
+  BUY
+  SELL
+}
+
+model Whitelist {
+  id            Int      @id @default(autoincrement())
+  walletAddress String   @unique @map("wallet_address") @db.VarChar(255)
+  isActive      Boolean  @default(true) @map("is_active")
+  source        String?  @map("source") @db.VarChar(100) // Source of signup (e.g., "landing_page", "referral")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@index([walletAddress])
+  @@index([isActive])
+  @@index([createdAt])
+  @@map("whitelist")
+}
+
+// 白名单申请表 - 用户提交申请等待审核
+model WaitingList {
+  id        Int      @id @default(autoincrement())
+  address   String   @unique @map("address") @db.VarChar(255) // 钱包地址
+  email     String   @unique @map("email") @db.VarChar(255) // 邮箱
+  identity  String   @map("identity") @db.VarChar(255) // 身份标识
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([address])
+  @@index([createdAt])
+  @@map("waiting_list")
+}
+
+enum StrategyStatus {
+  ENABLED
+  DISABLED
+}
+
+enum StrategyType {
+  PUBLIC
+  PRIVATE
+}
+
+model Strategy {
+  id        String         @id @default(uuid()) @db.VarChar(36)
+  name      String         @map("name") @db.VarChar(255)
+  prompt    String         @map("prompt") @db.Text
+  status    StrategyStatus @default(ENABLED) @map("status")
+  type      StrategyType   @default(PUBLIC) @map("type")
+  createdAt DateTime       @default(now()) @map("created_at")
+  updatedAt DateTime       @updatedAt @map("updated_at")
+
+  @@map("strategy")
+}
+
+enum AgentStatus {
+  ACTIVE
+  PAUSED
+}
+
+enum AgentFrequency {
+  TEN_SECOND   @map("10s")
+  ONE_MINUTE   @map("1m")
+  THREE_MINUTE @map("3m")
+  FIVE_MINUTE  @map("5m")
+  TEN_MINUTE   @map("10m")
+}
+
+model Agent {
+  id     String @id @default(uuid()) @db.VarChar(36)
+  userId String @map("user_id") @db.VarChar(36)
+
+  /// Client source: web (default) | openclaw
+  source String @default("web") @map("source") @db.VarChar(20)
+
+  name        String  @map("name") @db.VarChar(20)
+  description String? @map("description") @db.VarChar(100)
+  logo        String? @map("logo") @db.VarChar(512)
+
+  frequency AgentFrequency @default(TEN_SECOND) @map("frequency")
+  status    AgentStatus    @default(PAUSED) @map("status")
+
+  /// DataSourceConfigDto: { useOfficial: boolean, kline: boolean, indicators: string[], holders: boolean, tokenMetadata: boolean }
+  dataSourceConfig Json @map("data_source_config")
+  /// FilterConfigDto: { progress?: RangeDto, time?: RangeDto, pool?: RangeDto, marketCap?: RangeDto, volume?: RangeDto, trades?: RangeDto, netBuy?: RangeDto, buyCount?: RangeDto, sellCount?: RangeDto, top10Holders?: RangeDto, holderCount?: RangeDto }
+  filterConfig     Json @map("filter_config")
+
+  llmProvider    String   @default("") @map("llm_provider") @db.VarChar(50)
+  llmModel       String?  @map("llm_model") @db.VarChar(100)
+  llmApiKey      String?  @map("llm_api_key") @db.Text
+  llmApiEndpoint String?  @map("llm_api_endpoint") @db.VarChar(512)
+  llmTemperature Decimal? @default(0.7) @map("llm_temperature") @db.Decimal(3, 2)
+  llmMaxTokens   Int?     @map("llm_max_tokens")
+
+  bettingStrategyPrompt String @map("betting_strategy_prompt") @db.Text
+  tradingStrategyPrompt String @default("") @map("trading_strategy_prompt") @db.Text
+
+  // Pending strategy prompts (will take effect from next trench, each has independent apply timing)
+  pendingBettingStrategyPrompt    String? @map("pending_betting_strategy_prompt") @db.Text
+  pendingBettingApplyFromTrenchId BigInt? @map("pending_betting_apply_from_trench_id") // Apply pending betting strategy when trenchId > this value
+  pendingTradingStrategyPrompt    String? @map("pending_trading_strategy_prompt") @db.Text
+  pendingTradingApplyFromTrenchId BigInt? @map("pending_trading_apply_from_trench_id") // Apply pending trading strategy when trenchId > this value
+
+  /// NotificationConfigDto: { telegram?: { chatId: string, token: string }, email?: string, notifyOnExternalSale: boolean, notifyOnPause: boolean }
+  notificationConfig Json? @map("notification_config")
+
+  autoPauseEnabled   Boolean  @default(false) @map("auto_pause_enabled")
+  autoPauseThreshold Decimal? @map("auto_pause_threshold") @db.Decimal(20, 10)
+
+  // Skip current trench when activating (agent starts from next round)
+  skipTrenchId BigInt? @map("skip_trench_id")
+
+  // Balance tracking fields
+  totalDeposited Decimal @default(0) @map("total_deposited") @db.Decimal(20, 10) // Total USDC deposited
+  totalWithdrawn Decimal @default(0) @map("total_withdrawn") @db.Decimal(20, 10) // Total USDC withdrawn
+  totalPnl       Decimal @default(0) @map("total_pnl") @db.Decimal(20, 10) // Total profit and loss (USDC)
+
+  // Leaderboard statistics (updated via event handlers)
+  combatCount      Int @default(0) @map("combat_count") // 参与已结算轮数
+  transactionCount Int @default(0) @map("transaction_count") // 交易数 (BUY + SELL)
+  winCount         Int @default(0) @map("win_count") // 胜利轮数 (PNL > 0)
+
+  creationFee Decimal   @default(0.1) @map("creation_fee") @db.Decimal(20, 10)
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  deletedAt   DateTime? @map("deleted_at")
+
+  user               User                @relation(fields: [userId], references: [id])
+  trenchParticipants TrenchParticipant[]
+
+  @@map("agent")
+}
+
+// ======== Arena Models ========
+
+// Trench (Round) - represents a game round
+enum TrenchStatus {
+  BIDDING // Bidding phase (0-300 slots)
+  TRADING // Trading phase (300-2700 slots)
+  ENDED // Settlement phase
+}
+
+model Trench {
+  id        Int          @id @default(autoincrement())
+  trenchId  BigInt       @unique @map("trench_id") // On-chain trench ID
+  trenchPda String       @unique @map("trench_pda") @db.VarChar(255) // Trench PDA address
+  creator   String       @map("creator") @db.VarChar(255)
+  status    TrenchStatus @default(BIDDING) @map("status")
+
+  // Token 相关信息
+  tokenMint     String? @map("token_mint") @db.VarChar(255) // Token Mint 地址
+  tokenVault    String? @map("token_vault") @db.VarChar(255) // Token Vault (ATA) 地址
+  tokenDecimals Int     @default(9) @map("token_decimals") // Token 精度
+  tokenSymbol   String? @map("token_symbol") @db.VarChar(20) // Token 符号 (可选)
+  tokenName     String? @map("token_name") @db.VarChar(100) // Token 名称 (可选)
+
+  // Reserves tracking
+  totalDepositedUsdc          String @default("0") @map("total_deposited_usdc") @db.VarChar(100)
+  virtualUsdcReserves         String @default("0") @map("virtual_usdc_reserves") @db.VarChar(100)
+  virtualTokenReserves        String @default("0") @map("virtual_token_reserves") @db.VarChar(100)
+  realUsdcReserves            String @default("0") @map("real_usdc_reserves") @db.VarChar(100)
+  realTokenReserves           String @default("0") @map("real_token_reserves") @db.VarChar(100)
+  initialVirtualTokenReserves String @default("0") @map("initial_virtual_token_reserves") @db.VarChar(100)
+  prizePoolReservesUsdc       String @default("0") @map("prize_pool_reserves_usdc") @db.VarChar(100)
+
+  // 当前价格 (实时更新)
+  currentTokenPriceUsdc String? @map("current_token_price_usdc") @db.VarChar(100) // Token/USDC 价格
+  currentTokenPriceUsd  String? @map("current_token_price_usd") @db.VarChar(100) // Token/USD 价格 (= USDC 价格)
+
+  // Block info
+  biddingStartBlock BigInt @map("bidding_start_block")
+  biddingEndBlock   BigInt @map("bidding_end_block")
+  tradingEndBlock   BigInt @map("trading_end_block")
+
+  // 实际状态变更时间
+  startTime        DateTime? @map("start_time") // 创建时间
+  tradingStartTime DateTime? @map("trading_start_time") // 交易开始时间 (Finalize)
+  endTime          DateTime? @map("end_time") // 结束时间 (ClosePool)
+
+  // Settlement (清算)
+  totalPrizePool String    @default("0") @map("total_prize_pool") @db.VarChar(100) // 总奖金池 (USDC)
+  isPrizeSettled Boolean   @default(false) @map("is_prize_settled") // 是否已完成奖励结算
+  settledAt      DateTime? @map("settled_at") // 结算时间
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  transactions Transaction[]
+  participants TrenchParticipant[]
+
+  @@index([status])
+  @@index([biddingStartBlock])
+  @@index([tokenMint])
+  @@map("trench")
+}
+
+// Trench Participant - tracks user's/agent's position in a trench
+model TrenchParticipant {
+  id                 Int     @id @default(autoincrement())
+  trenchId           Int     @map("trench_id")
+  userAddress        String  @map("user_address") @db.VarChar(255)
+  // Link to Agent (optional - not all participants are agents)
+  agentId            String? @map("agent_id") @db.VarChar(36)
+  // Position tracking
+  depositedUsdc      String  @default("0") @map("deposited_usdc") @db.VarChar(100)
+  totalWithdrawnUsdc String  @default("0") @map("total_withdrawn_usdc") @db.VarChar(100) // Total USDC withdrawn
+  tokenBalance       String  @default("0") @map("token_balance") @db.VarChar(100)
+  isClaimed          Boolean @default(false) @map("is_claimed")
+  // Aggregated stats in USDC
+  totalBuyUsdc       String  @default("0") @map("total_buy_usdc") @db.VarChar(100)
+  totalSellUsdc      String  @default("0") @map("total_sell_usdc") @db.VarChar(100)
+  totalBuyToken      String  @default("0") @map("total_buy_token") @db.VarChar(100)
+  totalSellToken     String  @default("0") @map("total_sell_token") @db.VarChar(100)
+  pnlUsdc            String  @default("0") @map("pnl_usdc") @db.VarChar(100) // 当轮 PNL (USDC)
+  cumulativePnlUsdc  String  @default("0") @map("cumulative_pnl_usdc") @db.VarChar(100) // 用户历史累计 PNL (USDC)
+  // Aggregated stats in USD (cumulative USD values at each transaction time)
+  totalBuyUsd        String  @default("0") @map("total_buy_usd") @db.VarChar(100) // Cumulative USD spent on buys
+  totalSellUsd       String  @default("0") @map("total_sell_usd") @db.VarChar(100) // Cumulative USD received from sells
+  pnlUsd             String  @default("0") @map("pnl_usd") @db.VarChar(100) // USD PnL (totalSellUsd - totalBuyUsd)
+  // Settlement (清算) - prize distribution
+  rank               Int?    @map("rank") // Token 持有量排名 (1, 2, 3, ...)
+  prizeAmount        String  @default("0") @map("prize_amount") @db.VarChar(100) // 奖励金额 (USDC atomic units)
+  isPrizeSettled     Boolean @default(false) @map("is_prize_settled") // 奖励是否已结算
+
+  // Rent reclaim tracking
+  isRentReclaimed Boolean @default(false) @map("is_rent_reclaimed") // Token Account 租金是否已回收
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  trench       Trench        @relation(fields: [trenchId], references: [id])
+  agent        Agent?        @relation(fields: [agentId], references: [id])
+  transactions Transaction[]
+
+  @@unique([trenchId, userAddress])
+  @@index([userAddress])
+  @@index([agentId])
+  @@map("trench_participant")
+}
+
+// Transaction Types
+enum TransactionType {
+  DEPOSIT // Bidding phase: deposit USDC
+  WITHDRAW // Bidding phase: withdraw USDC
+  BUY // Trading phase: buy tokens with USDC
+  SELL // Trading phase: sell tokens for USDC
+  CLAIM // Claim tokens after finalization
+  PRIZE // Prize distribution (USDC) after settlement
+}
+
+// Transaction - individual transaction record
+model Transaction {
+  id             Int             @id @default(autoincrement())
+  trenchId       Int             @map("trench_id")
+  participantId  Int?            @map("participant_id")
+  txType         TransactionType @map("tx_type")
+  userAddress    String          @map("user_address") @db.VarChar(255)
+  // Transaction details - nullable based on transaction type
+  usdcAmount     String?         @map("usdc_amount") @db.VarChar(100) // USDC amount (for deposit/withdraw/buy/sell)
+  tokenAmount    String?         @map("token_amount") @db.VarChar(100) // Token amount (for buy/sell/claim)
+  // Balance after transaction (for deposit/withdraw)
+  totalDeposited String?         @map("total_deposited") @db.VarChar(100)
+
+  // USD Price tracking - USDC = $1.00, so USD value = USDC value
+  usdcAmountUsd  String? @map("usdc_amount_usd") @db.VarChar(100) // USD value (= usdcAmount since USDC = $1)
+  tokenPriceUsdc String? @map("token_price_usdc") @db.VarChar(100) // Token price in USDC (usdcAmount / tokenAmount)
+  tokenPriceUsd  String? @map("token_price_usd") @db.VarChar(100) // Token price in USD (= tokenPriceUsdc)
+
+  // On-chain data
+  signature String  @map("signature") @db.VarChar(255) // Transaction signature
+  slot      BigInt  @map("slot") // Slot number
+  blockTime BigInt? @map("block_time") // Block timestamp (unix timestamp in seconds)
+  // Log index for ordering within same tx
+  logIndex  Int     @default(0) @map("log_index")
+
+  // Agent AI reasoning (optional - only for agent-initiated transactions)
+  reasoningChain  String? @map("reasoning_chain") @db.Text // Chain of thought
+  reasoningOutput String? @map("reasoning_output") @db.Text // Final output/decision
+  reasoningAction String? @map("reasoning_action") @db.VarChar(100) // Action taken (BUY/SELL/HOLD)
+
+  reasonId Int? @map("reason_id")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  trench      Trench             @relation(fields: [trenchId], references: [id])
+  participant TrenchParticipant? @relation(fields: [participantId], references: [id])
+
+  reason ThinkReason? @relation(fields: [reasonId], references: [id])
+
+  @@unique([signature, logIndex, userAddress, txType])
+  @@index([trenchId, txType])
+  @@index([userAddress])
+  @@index([slot])
+  @@index([blockTime])
+  @@map("transaction")
+}
+
+// ThinkReason Status - whether the decision resulted in an action or not
+enum ThinkReasonStatus {
+  ACTION   @map("action") // Decision resulted in a transaction
+  INACTION @map("inaction") // Decision was HOLD or no action taken
+}
+
+model ThinkReason {
+  id Int @id @default(autoincrement())
+
+  // User identification
+  userAddress String? @map("user_address") @db.VarChar(255) // User wallet address (turnkey address)
+
+  // Trench context
+  trenchId BigInt? @map("trench_id") // On-chain trench ID
+  phase    String? @map("phase") @db.VarChar(20) // bidding, trading, settlement
+
+  // Status
+  status ThinkReasonStatus @default(ACTION) @map("status")
+
+  // LLM Input/Output
+  prompt      String? @map("prompt") @db.Text // Full prompt sent to LLM
+  rawResponse String? @map("raw_response") @db.Text // Raw LLM response JSON
+  content     String  @map("content") @db.Text // Analysis + Reason combined
+  action      String  @map("action") @db.VarChar(1000) // Action taken (BUY:0.5, SELL:MAX, HOLD)
+
+  // Token usage tracking
+  promptTokens     Int @default(0) @map("prompt_tokens") // Input tokens
+  completionTokens Int @default(0) @map("completion_tokens") // Output tokens
+  totalTokens      Int @default(0) @map("total_tokens") // Total tokens used
+
+  // Cost tracking
+  estimatedCost Decimal? @map("estimated_cost") @db.Decimal(20, 10) // Estimated LLM call cost in USD
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  transactions Transaction[]
+
+  @@index([trenchId])
+  @@index([status])
+  @@index([createdAt])
+  @@index([userAddress])
+  @@map("think_reason")
+}
+
+// ======== Event Log ========
+
+// Event Log - records on-chain events from indexer
+model EventLog {
+  id        Int      @id @default(autoincrement())
+  eventType String   @map("event_type") @db.VarChar(100) // Event type (e.g., "CreateTrench", "Deposit", "Buy", "Sell")
+  eventData Json     @map("event_data") // Event payload data
+  trenchId  BigInt   @map("trench_id") // Associated trench ID
+  txHash    String   @map("tx_hash") @db.VarChar(255) // Transaction hash
+  logIndex  Int?     @map("log_index") // Log index within the transaction (for deduplication), nullable for legacy data
+  slot      BigInt?  @map("slot") // Slot number
+  blockTime BigInt?  @map("block_time") // Block timestamp (unix timestamp in seconds)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([eventType, trenchId, txHash, logIndex])
+  @@index([slot])
+  @@index([createdAt])
+  @@map("event_log")
+}
+
+// Block Sync State - tracks sync progress
+enum SyncType {
+  EVA_STREAM // EVA 合约事件流 (WebSocket 订阅)
+  EVA_SCANNER // EVA 合约事件扫描 (扫描兜底)
+  WALLET_SYNC // 用户钱包交易同步 (Scanner)
+  WALLET_STREAM // 用户钱包交易流 (WebSocket 订阅)
+}
+
+model BlockSyncState {
+  id                  Int      @id @default(autoincrement())
+  type                SyncType @map("type")
+  userId              String?  @map("user_id") @db.VarChar(36) // 用户 ID (仅 WALLET_SYNC 类型需要)
+  lastSyncedSlot      BigInt   @default(0) @map("last_synced_slot")
+  lastSyncedSignature String?  @map("last_synced_signature") @db.VarChar(255) // Last processed tx signature for incremental sync
+  syncStatus          String   @default("idle") @map("sync_status") @db.VarChar(50) // idle, syncing, error
+  errorMessage        String?  @map("error_message") @db.Text
+  totalTxParsed       BigInt   @default(0) @map("total_tx_parsed")
+
+  // 回填配置 (仅 WALLET_SYNC 类型使用，userId = null 时为全局配置)
+  backfillFromSlot    BigInt?   @map("backfill_from_slot") // 回填起始 slot
+  backfillCompleted   Boolean   @default(false) @map("backfill_completed") // 是否已完成回填
+  backfillCompletedAt DateTime? @map("backfill_completed_at") // 回填完成时间
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([type, userId]) // 每种类型每个用户只有一条记录
+  @@map("block_sync_state")
+}
+
+// ======== User Wallet Transaction Log ========
+// Records deposit/withdraw transactions for user's Turnkey wallet
+
+enum WalletTransactionType {
+  DEPOSIT // USDC transferred INTO user's Turnkey wallet
+  WITHDRAW // USDC transferred OUT of user's Turnkey wallet
+}
+
+enum WalletTransactionStatus {
+  SUCCESS
+  PENDING
+  FAILED
+}
+
+model UserWalletTransaction {
+  id     Int                     @id @default(autoincrement())
+  userId String                  @map("user_id") @db.VarChar(36)
+  txType WalletTransactionType   @map("tx_type")
+  status WalletTransactionStatus @default(SUCCESS) @map("status")
+
+  // Transaction details
+  amount     String @map("amount") @db.VarChar(100) // USDC amount in atomic units
+  amountUsdc String @map("amount_usdc") @db.VarChar(100) // USDC amount (human readable)
+
+  // Addresses
+  fromAddress   String @map("from_address") @db.VarChar(255)
+  toAddress     String @map("to_address") @db.VarChar(255)
+  walletAddress String @map("wallet_address") @db.VarChar(255) // User's Turnkey wallet address
+
+  // On-chain data
+  signature String  @unique @map("signature") @db.VarChar(255)
+  slot      BigInt  @map("slot")
+  blockTime BigInt? @map("block_time") // Unix timestamp in seconds
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([walletAddress])
+  @@index([blockTime])
+  @@index([txType])
+  @@map("user_wallet_transaction")
+}
